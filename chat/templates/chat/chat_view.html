@@ -1,0 +1,271 @@
+<!-- chat/templates/chat/chat_view.html (Updated with Streaming JavaScript) -->
+{% extends "chat/base.html" %}
+
+{% block title %}{{ conversation.title }}{% endblock %}
+
+{% block content %}
+<div class="chat-container">
+    <!-- Add an ID to the h2 and an edit icon -->
+    <div class="d-flex align-items-center mb-4">
+        <h2 id="chat-title-header" class="mb-0 me-2">{{ conversation.title }}</h2>
+        <a href="#" id="edit-title-btn" data-bs-toggle="modal" data-bs-target="#renameModal">
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-pencil-square" viewBox="0 0 16 16">
+                <path d="M15.502 1.94a.5.5 0 0 1 0 .706L14.459 3.69l-2-2L13.502.646a.5.5 0 0 1 .707 0l1.293 1.293zm-1.75 2.456-2-2L4.939 9.21a.5.5 0 0 0-.121.196l-.805 2.414a.25.25 0 0 0 .316.316l2.414-.805a.5.5 0 0 0 .196-.12l6.813-6.814z"/>
+                <path fill-rule="evenodd" d="M1 13.5A1.5 1.5 0 0 0 2.5 15h11a1.5 1.5 0 0 0 1.5-1.5v-6a.5.5 0 0 0-1 0v6a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-11a.5.5 0 0 1 .5-.5H9a.5.5 0 0 0 0-1H2.5A1.5 1.5 0 0 0 1 2.5z"/>
+            </svg>
+        </a>
+    </div>
+
+    <div id="chat-box" class="mb-3 p-3 bg-white border rounded" style="height: 60vh; overflow-y: auto;">
+        {% for message in messages %}
+            {% if message.user_content %} <!-- Render user message bubble -->
+            <div class="d-flex flex-column" id="message-wrapper-{{ message.id }}">
+                <div class="message user-message align-self-end d-flex flex-column">
+                    <div>{{ message.user_content|linebreaksbr }}</div>
+                    {% if message.image %}
+                        <img src="{{ message.image.url }}" alt="User upload" class="message-image mt-2">
+                    {% endif %}
+                    <div class="d-flex justify-content-end align-items-center mt-2">
+                        <span class="message-meta me-2">{{ message.timestamp|date:"h:i A" }}</span>
+                        <button class="btn btn-sm btn-light edit-btn" 
+                                data-message-id="{{ message.id }}"
+                                data-message-content="{{ message.user_content }}">
+                            Edit
+                        </button>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+            {% if message.llm_response %} <!-- Render LLM response bubble -->
+            <div class="message llm-message align-self-start" id="llm-response-{{ message.id }}">
+                <div>{{ message.llm_response|linebreaksbr }}</div>
+                <div class="message-meta mt-2">{{ message.timestamp|date:"h:i A" }}</div>
+            </div>
+            {% endif %}
+        {% empty %}
+            <p id="empty-chat-message" class="text-center text-muted">Send a message to start the conversation.</p>
+        {% endfor %}
+    </div>
+
+    <!-- Message Input Form -->
+    <form id="message-form" method="post" action="{% url 'process_message' %}" enctype="multipart/form-data">
+        {% csrf_token %}
+        <input type="hidden" name="conversation_id" value="{{ conversation.id }}">
+        <input type="hidden" name="parent_from_id" id="parent-from-id" value="{{ messages.last.id|default:'' }}">
+        <input type="hidden" name="is_edit" id="is-edit-flag" value="false">
+        
+        <div class="input-group mb-3">
+            <textarea class="form-control" name="user_content" id="user-content-input" placeholder="Type your message here..." rows="3" required></textarea>
+        </div>
+        <div class="d-flex justify-content-between">
+            <div class="d-flex align-items-center">
+                <select name="llm_model_id" class="form-select me-2" required>
+                    {% for model in llm_models %}<option value="{{ model.id }}">{{ model.name }}</option>{% endfor %}
+                </select>
+                <input type="file" name="image" class="form-control" id="image-input">
+            </div>
+            <button type="submit" id="send-button" class="btn btn-primary">Send</button>
+        </div>
+        <small id="edit-mode-indicator" class="form-text text-warning d-none">
+            Editing mode: Your message will create a new branch. <a href="#" id="cancel-edit">Cancel</a>
+        </small>
+    </form>
+</div>
+<div class="modal fade" id="renameModal" tabindex="-1" aria-labelledby="renameModalLabel" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="renameModalLabel">Rename Conversation</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <input type="text" class="form-control" id="new-title-input" placeholder="Enter new title">
+        <div id="rename-error" class="text-danger mt-2 d-none"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+        <button type="button" class="btn btn-primary" id="save-title-btn">Save changes</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const chatBox = document.getElementById('chat-box');
+    const messageForm = document.getElementById('message-form');
+    const contentInput = document.getElementById('user-content-input');
+    const sendButton = document.getElementById('send-button');
+
+    const renameModal = new bootstrap.Modal(document.getElementById('renameModal'));
+    const editTitleBtn = document.getElementById('edit-title-btn');
+    const saveTitleBtn = document.getElementById('save-title-btn');
+    const newTitleInput = document.getElementById('new-title-input');
+    const chatTitleHeader = document.getElementById('chat-title-header');
+    const renameErrorDiv = document.getElementById('rename-error');
+
+    document.getElementById('renameModal').addEventListener('show.bs.modal', function () {
+        newTitleInput.value = chatTitleHeader.textContent;
+        renameErrorDiv.classList.add('d-none'); // Hide previous errors
+    });
+
+    // When the "Save" button is clicked in the modal
+    saveTitleBtn.addEventListener('click', function() {
+        const newTitle = newTitleInput.value.trim();
+        const conversationId = "{{ conversation.id }}";
+        const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+
+        if (!newTitle) {
+            renameErrorDiv.textContent = 'Title cannot be empty.';
+            renameErrorDiv.classList.remove('d-none');
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('conversation_id', conversationId);
+        formData.append('new_title', newTitle);
+
+        fetch("{% url 'rename_conversation' %}", {
+            method: 'POST',
+            body: formData,
+            headers: {
+                'X-CSRFToken': csrfToken
+            }
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.status === 'success') {
+                chatTitleHeader.textContent = data.new_title;
+                document.title = data.new_title; // Also update the page tab title
+                renameModal.hide();
+            } else {
+                renameErrorDiv.textContent = data.message || 'An error occurred.';
+                renameErrorDiv.classList.remove('d-none');
+            }
+        })
+        .catch(error => {
+            renameErrorDiv.textContent = 'A network error occurred.';
+            renameErrorDiv.classList.remove('d-none');
+        });
+    });
+
+    chatBox.scrollTop = chatBox.scrollHeight;
+
+    // --- THIS IS THE MAINLY UPDATED SECTION ---
+    messageForm.addEventListener('submit', function(e) {
+        e.preventDefault();
+        const formData = new FormData(messageForm);
+        const userContent = formData.get('user_content').trim();
+        
+        // Get the image file from the form
+        const imageFile = formData.get('image');
+        
+        // Don't submit if there's no text and no image
+        if (!userContent && (!imageFile || imageFile.size === 0)) return;
+
+        sendButton.disabled = true;
+        sendButton.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Sending...';
+
+        const emptyChatMessage = document.getElementById('empty-chat-message');
+        if (emptyChatMessage) emptyChatMessage.remove();
+        
+        // Create a temporary URL for the selected image to display it immediately.
+        let tempImageUrl = null;
+        if (imageFile && imageFile.size > 0) {
+            tempImageUrl = URL.createObjectURL(imageFile);
+        }
+        
+        const placeholderId = 'llm-placeholder-' + Date.now();
+        // Pass the temporary image URL to the placeholder function
+        appendTurnPlaceholder(userContent, tempImageUrl, placeholderId);
+        
+        chatBox.scrollTop = chatBox.scrollHeight;
+
+        fetch("{% url 'process_message' %}", {
+            method: 'POST',
+            body: formData,
+            headers: {'X-CSRFToken': formData.get('csrfmiddlewaretoken')}
+        })
+        .then(response => response.json())
+        .then(data => {
+            if (data.error) throw new Error(data.error);
+            startEventSource(data.assistant_message_id, placeholderId);
+        })
+        .catch(error => {
+            console.error('Error processing message:', error);
+            const placeholder = document.getElementById(placeholderId);
+            if(placeholder) placeholder.innerHTML = `<div class="text-danger">Error: ${error.message}</div>`;
+            resetForm();
+        });
+    });
+
+    function startEventSource(messageId, placeholderId) {
+        // This function remains the same as before
+        const eventSource = new EventSource(`/stream/${messageId}/`);
+        const llmContentDiv = document.getElementById(placeholderId);
+        let isFirstChunk = true;
+
+        eventSource.onmessage = function(event) {
+            if (!event.data.startsWith('{')) return;
+            const data = JSON.parse(event.data);
+            if (data.status === 'done') {
+                eventSource.close();
+                resetForm();
+                return;
+            }
+            if (data.error) {
+                llmContentDiv.innerHTML = `<span class="text-danger">${data.error}</span>`;
+                eventSource.close();
+                resetForm();
+                return;
+            }
+            if (data.chunk) {
+                if (isFirstChunk) {
+                    llmContentDiv.innerHTML = data.chunk.replace(/\n/g, '<br>');
+                    isFirstChunk = false;
+                } else {
+                    llmContentDiv.innerHTML += data.chunk.replace(/\n/g, '<br>');
+                }
+                chatBox.scrollTop = chatBox.scrollHeight;
+            }
+        };
+
+        eventSource.onerror = function(err) {
+            console.error("EventSource failed:", err);
+            llmContentDiv.innerHTML = '<div class="text-danger">Streaming connection failed.</div>';
+            eventSource.close();
+            resetForm();
+        };
+    }
+
+    // --- THIS FUNCTION IS ALSO UPDATED ---
+    function appendTurnPlaceholder(userContent, imageUrl, llmElementId) {
+        // Conditionally create the image HTML tag if an imageUrl was provided
+        const imageHtml = imageUrl 
+            ? `<img src="${imageUrl}" alt="User upload" class="message-image mt-2">` 
+            : '';
+
+        const turnHtml = `
+            <div>
+                <div class="message user-message align-self-end d-flex flex-column">
+                    <div>${userContent.replace(/\n/g, '<br>')}</div>
+                    ${imageHtml}
+                </div>
+                <div class="message llm-message align-self-start llm-content-area" id="${llmElementId}">
+                    <span class="spinner-grow spinner-grow-sm" role="status" aria-hidden="true"></span>
+                </div>
+            </div>`;
+        chatBox.innerHTML += turnHtml;
+    }
+
+    function resetForm() {
+        sendButton.disabled = false;
+        sendButton.innerHTML = 'Send';
+        contentInput.value = '';
+        document.getElementById('image-input').value = '';
+    }
+});
+</script>
+{% endblock %}
