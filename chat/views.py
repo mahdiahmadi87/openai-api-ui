@@ -10,19 +10,12 @@ from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_POST
 from django.db.models import Q
 
-from .models import LLMModel, Conversation, Message
+from .models import LLMModel, Conversation, Message, Server
 
 # Load environment variables from .env file
 load_dotenv()
 
 # --- Helper Functions ---
-
-def get_api_credentials():
-    """Safely retrieves API credentials from environment variables."""
-    return {
-        "base_url": os.getenv("OPENAI_API_BASE_URL"),
-        "api_key": os.getenv("OPENAI_API_KEY")
-    }
 
 def encode_image(image_path):
     """Encodes an image file to a base64 string."""
@@ -49,15 +42,15 @@ def chat_view(request, conversation_id):
     Displays the conversation history. The logic is now much simpler.
     """
     conversation = get_object_or_404(Conversation, id=conversation_id, user=request.user)
-    # We no longer need complex branching logic here, just get all messages in order.
-    # The template will handle rendering.
     messages = conversation.messages.all()
     llm_models = LLMModel.objects.all()
+    servers = Server.objects.all()
 
     context = {
         'conversation': conversation,
         'messages': messages,
         'llm_models': llm_models,
+        'servers': servers,
     }
     return render(request, 'chat/chat_view.html', context)
 
@@ -77,23 +70,22 @@ def process_message(request):
         user_content = request.POST.get('user_content').strip()
         llm_model_id = request.POST.get('llm_model_id')
         conversation_id = request.POST.get('conversation_id')
+        server_id = request.POST.get('server_id')
         image_file = request.FILES.get('image')
 
-        # Check if there is any content to process
         if not user_content and not image_file:
             return JsonResponse({'error': 'No content provided'}, status=400)
 
+        if not server_id:
+            return JsonResponse({'error': 'No server selected'}, status=400)
+
         conversation = get_object_or_404(Conversation, id=conversation_id, user=request.user)
         llm_model = get_object_or_404(LLMModel, id=llm_model_id)
-        
-        # --- THIS IS THE NEW LOGIC ---
-        # If the title is the default, update it with the start of the first message.
-        # We also check that this is indeed the first message being created.
+        server = get_object_or_404(Server, id=server_id)
+
         if conversation.title == 'New Conversation' and not conversation.messages.exists():
-            # Use the text content for the title, or a default if only an image is sent
             conversation.title = user_content[:60] if user_content else "Image Conversation"
             conversation.save()
-        # --- END OF NEW LOGIC ---
 
         new_turn_message = Message.objects.create(
             conversation=conversation,
@@ -103,6 +95,7 @@ def process_message(request):
         )
 
         request.session['llm_api_name_for_stream'] = llm_model.api_name
+        request.session['server_id_for_stream'] = server.id
 
         return JsonResponse({'assistant_message_id': new_turn_message.id})
 
@@ -119,15 +112,24 @@ def stream_llm_response(request, assistant_message_id):
     if current_turn_message.conversation.user != request.user:
         raise Http404
 
-    llm_model_api_name = request.session.get('llm_api_name_for_stream', 'gpt-4o')
+    llm_model_api_name = request.session.get('llm_api_name_for_stream')
+    server_id = request.session.get('server_id_for_stream')
+
+    if not llm_model_api_name or not server_id:
+        def error_stream():
+            yield f"data: {json.dumps({'error': 'Session expired or invalid. Please start a new message.'})}\n\n"
+        return StreamingHttpResponse(error_stream(), content_type='text/event-stream')
+
+    try:
+        server = Server.objects.get(id=server_id)
+    except Server.DoesNotExist:
+        def error_stream():
+            yield f"data: {json.dumps({'error': 'Selected server not found.'})}\n\n"
+        return StreamingHttpResponse(error_stream(), content_type='text/event-stream')
 
     def event_stream_generator():
-        credentials = get_api_credentials()
-        headers = {"Authorization": f"Bearer {credentials['api_key']}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {server.api_key}", "Content-Type": "application/json"}
         
-        # --- CORRECTED HISTORY-BUILDING LOGIC ---
-
-        # 1. Helper function to correctly format user content (with image if it exists)
         def build_user_content_payload(message_obj):
             """Creates the correct list payload for a user message."""
             payload = [{"type": "text", "text": message_obj.user_content}]
@@ -142,24 +144,19 @@ def stream_llm_response(request, assistant_message_id):
 
         history = []
         
-        # 2. Get all messages in the conversation that came *before* the current one.
         previous_messages = Message.objects.filter(
             conversation=current_turn_message.conversation,
             timestamp__lt=current_turn_message.timestamp
         ).order_by('timestamp')
 
-        # 3. Loop through all previous turns and build the history correctly.
         for msg in previous_messages:
-            # Add the user prompt from the previous turn, correctly formatted.
             history.append({
                 "role": "user", 
                 "content": build_user_content_payload(msg)
             })
-            # Add the assistant response from the previous turn.
             if msg.llm_response:
                 history.append({"role": "assistant", "content": msg.llm_response})
         
-        # 4. Finally, add the user's prompt for the CURRENT turn, also correctly formatted.
         history.append({
             "role": "user", 
             "content": build_user_content_payload(current_turn_message)
@@ -167,10 +164,9 @@ def stream_llm_response(request, assistant_message_id):
 
         payload = {"model": llm_model_api_name, "messages": history, "stream": True}
         
-        # The rest of the streaming logic remains the same.
         full_response_content = ""
         try:
-            with requests.post(f"{credentials['base_url']}/chat/completions", headers=headers, json=payload, stream=True) as response:
+            with requests.post(f"{server.base_url}/chat/completions", headers=headers, json=payload, stream=True) as response:
                 response.raise_for_status()
                 for line in response.iter_lines():
                     if line:
@@ -198,6 +194,8 @@ def stream_llm_response(request, assistant_message_id):
             current_turn_message.save()
             if 'llm_api_name_for_stream' in request.session:
                 del request.session['llm_api_name_for_stream']
+            if 'server_id_for_stream' in request.session:
+                del request.session['server_id_for_stream']
 
     return StreamingHttpResponse(event_stream_generator(), content_type='text/event-stream')
 

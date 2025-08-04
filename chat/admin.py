@@ -1,5 +1,18 @@
 from django.contrib import admin
-from .models import LLMModel, Conversation, Message
+from django import forms
+from .models import LLMModel, Conversation, Message, Server
+
+class ServerAdminForm(forms.ModelForm):
+    api_key = forms.CharField(widget=forms.PasswordInput, required=False)
+    class Meta:
+        model = Server
+        fields = '__all__'
+
+@admin.register(Server)
+class ServerAdmin(admin.ModelAdmin):
+    form = ServerAdminForm
+    list_display = ('name', 'base_url', 'description')
+    search_fields = ('name', 'base_url')
 
 @admin.register(LLMModel)
 class LLMModelAdmin(admin.ModelAdmin):

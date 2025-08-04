@@ -59,6 +59,12 @@
         </div>
         <div class="d-flex justify-content-between">
             <div class="d-flex align-items-center">
+                <select name="server_id" class="form-select me-2" required>
+                    <option value="" disabled selected>Select a Server</option>
+                    {% for server in servers %}
+                    <option value="{{ server.id }}" title="{{ server.description }}">{{ server.name }}</option>
+                    {% endfor %}
+                </select>
                 <select name="llm_model_id" class="form-select me-2" required>
                     {% for model in llm_models %}<option value="{{ model.id }}">{{ model.name }}</option>{% endfor %}
                 </select>

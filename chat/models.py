@@ -4,6 +4,15 @@ from django.db import models
 from django.contrib.auth.models import User
 
 # LLMModel and Conversation models remain unchanged.
+class Server(models.Model):
+    name = models.CharField(max_length=100)
+    base_url = models.URLField()
+    api_key = models.CharField(max_length=255)
+    description = models.TextField(blank=True)
+
+    def __str__(self):
+        return self.name
+
 class LLMModel(models.Model):
     name = models.CharField(max_length=100, help_text="User-friendly display name for the model (e.g., 'GPT-4 Turbo')")
     api_name = models.CharField(max_length=100, help_text="The actual model name required by the API (e.g., 'gpt-4-turbo')")
